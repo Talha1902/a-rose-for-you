@@ -34,8 +34,18 @@ canvas:active{cursor:grabbing}
 #again{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);padding:10px 18px;min-height:44px;white-space:nowrap;background:none;border:0;color:#d8aaa8;font:inherit;font-size:22px;cursor:pointer;opacity:0;visibility:hidden;transition:opacity 1.5s,visibility 1.5s}
 .done:not(.reading) #again{opacity:1;visibility:visible}
 #again:hover,#again:focus-visible{color:#f6e2d6;text-decoration:underline;text-underline-offset:4px}
+#lock{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(320px,calc(100% - 48px));padding:26px 26px 22px;background:linear-gradient(#f8eedb,#efdfc4);color:#43121f;border-radius:3px;box-shadow:0 24px 70px #000c;text-align:center;font-size:26px}
+#lock label{display:block;margin-bottom:12px}
+#lock input{width:100%;height:50px;padding:0 12px;border:0;border-bottom:2px solid #a8203f;border-radius:0;background:#fff8;color:inherit;font:inherit;text-align:center;outline:0}
+#lock input:focus{background:#fffc}
+#wrong{min-height:30px;padding-top:4px;font-size:20px;line-height:26px;color:#a3122f}
+#lock button{width:100%;min-height:48px;margin-top:4px;border:0;border-radius:3px;background:#a8203f;color:#fdeee2;font:inherit;font-size:24px;cursor:pointer}
+#lock button:hover{background:#8c1532}
+#lock button:focus-visible{outline:2px solid #43121f;outline-offset:3px}
+.shake{animation:shake .4s}
+@keyframes shake{25%{margin-left:-9px}50%{margin-left:9px}75%{margin-left:-5px}}
 [hidden]{display:none!important}
-@media (prefers-reduced-motion:reduce){#open span{animation:none}#paper,#stage{transition-duration:.01s}}
+@media (prefers-reduced-motion:reduce){#open span,.shake{animation:none}#paper,#stage{transition-duration:.01s}}
 </style>
 </head>
 <body>
@@ -43,22 +53,28 @@ canvas:active{cursor:grabbing}
 <canvas id="c" role="img" aria-label="An envelope made of dots that turns into a blooming red rose"></canvas>
 <div id="stage"><article id="paper" tabindex="-1" aria-label="Letter"><p id="to"></p><p id="msg"></p><p id="from"></p></article></div>
 <button id="again">Read the letter again</button>
+<form id="lock" autocomplete="off" hidden>
+<label for="word">What's the password?</label>
+<input id="word" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" maxlength="60" aria-describedby="wrong">
+<p id="wrong" role="alert"></p>
+<button>Open the letter</button>
+</form>
 <button id="open"><span>Tap the letter to open it</span></button>
 
-<!-- EDIT YOUR LETTER HERE. Start a new line wherever you want one. -->
 <script>
-const LETTER = {
-  to: `My Dear Chand,`,
-  message: `You are the most beautiful person of my life. I love you so much more than anything else in this whole world. My teddy bear. 😘 This rose is for my beautiful rose 💋.`,
-  from: `Regards
-Ap ka Talha`,
-  seconds: 5      // how long the letter stays before it becomes the rose
-};
-</script>
+const SECONDS = 5;      // how long the letter stays before it becomes the rose
+// The letter, encrypted. Only the password opens it (capitals don't matter).
+const SEALED = {"salt": "pS9efJ/fQLbObqDDFQNe+Q==", "iv": "5ZvCcdqFfaxRPYrV", "data": "oArkeEAu0bcaLZ0Uwa4z9bWL/1uCH0kugKF5+8OH7+qK3jV63rXb34lEZfYF6cALfOkwzfO7cHpNulaQS1aUP1bTt+cGyieuj4gLnF+EzhAye2v4HTuBztPSPYh3vqBxjh3bU3ZIaardSpidO8ELRBAuKRJNGvIs56n8TIfh5jdSNt0vCD5dMYtdiCOUQCC05f1JE24PoSp3tghuOmAqlQaT3yl55gxSx4t7RcpamYIVQROC2uVDQKrDQ5GiwVGLllE+uFKm5hpHlp5AAK89ENbmCdMHbP5/Inr0/Ubkbht4iIypmxWyUPGNg5jGsghIKMgkOQFCoqjtHd2ZVcm2LhJGLxY1qEL2nGNd0tIx4TQx"};
 
-<script>
 const $ = id => document.getElementById(id), body = document.body.classList;
-[['to', LETTER.to], ['msg', LETTER.message], ['from', LETTER.from]].forEach(([id, text]) => { $(id).textContent = text; $(id).hidden = !text; });
+const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+
+async function unseal(password) {
+  const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode(password.trim().toLowerCase()), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({name: 'PBKDF2', hash: 'SHA-256', salt: bytes(SEALED.salt), iterations: 600000}, raw, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+  const text = await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes(SEALED.iv)}, key, bytes(SEALED.data));
+  return JSON.parse(new TextDecoder().decode(text));
+}
 
 const VERT = `
 precision highp float;
@@ -129,13 +145,36 @@ let T = -1, reading = -1, clock = 0, yaw = 0, spin = 0, last = 0, opened = false
 
 function showLetter() { reading = 0; body.remove('leaving'); body.add('reading'); $('paper').scrollTop = 0; $('paper').focus({preventScroll: true}); }
 function hideLetter() { reading = -1; body.add('leaving'); body.remove('reading'); }
-$('open').onclick = () => { opened = true; $('open').hidden = true; T = still ? HOLD : 0; };
+$('open').onclick = () => { $('open').hidden = true; $('lock').hidden = false; place(); $('word').focus(); };
+
+// Keep the password box in the middle of what is visible, also above a phone keyboard
+function place() { const v = window.visualViewport; if (v) $('lock').style.top = v.offsetTop + v.height / 2 + 'px'; }
+if (window.visualViewport) { visualViewport.addEventListener('resize', place); visualViewport.addEventListener('scroll', place); }
+
+let checking = false;
+$('lock').onsubmit = async e => {
+  e.preventDefault();
+  if (checking || !$('word').value.trim()) return;
+  checking = true;
+  try {
+    const letter = await unseal($('word').value);
+    [['to', letter.to], ['msg', letter.message], ['from', letter.from]].forEach(([id, text]) => { $(id).textContent = text; $(id).hidden = !text; });
+    $('word').blur(); $('lock').hidden = true;
+    opened = true; T = still ? HOLD : 0;
+    if (!gl) body.add('reading');
+  } catch {
+    $('wrong').textContent = "That's not it. Try again.";
+    $('lock').classList.remove('shake'); void $('lock').offsetWidth; $('lock').classList.add('shake');
+    $('word').select();
+  }
+  checking = false;
+};
+$('word').oninput = () => $('wrong').textContent = '';
 $('again').onclick = showLetter;
 $('stage').onclick = () => { if (body.contains('done')) hideLetter(); };
 addEventListener('keydown', e => { if (e.key === 'Escape' && body.contains('done') && reading >= 0) { hideLetter(); $('again').focus(); } });
 
-if (!gl) { $('open').hidden = true; body.add('reading'); }
-else {
+if (gl) {
   const prog = gl.createProgram();
   for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]]) {
     const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -164,7 +203,7 @@ else {
       else if (T === HOLD) {                       // the letter is out: count, then let it go
         if (reading < 0) showLetter();
         reading += dt;
-        if (reading >= ENTER + LETTER.seconds) { hideLetter(); T = still ? 20 : HOLD + .001; }
+        if (reading >= ENTER + SECONDS) { hideLetter(); T = still ? 20 : HOLD + .001; }
       } else T += dt;
       if (T > 5) body.add('bloom');
       if (T > 9.5) body.add('done');
